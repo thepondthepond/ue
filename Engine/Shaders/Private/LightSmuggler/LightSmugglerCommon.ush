@@ -1,0 +1,45 @@
+﻿#pragma once
+
+// Arbitrary limit on the number of non-directional lights we'll be storing
+#define NUM_SMUGGLED_LIGHTS 5
+
+// Represents an individual light
+struct FSmuggledLight
+{
+	float3 L;
+	float3 Color;
+	float Attenuation;
+	float Shadow;
+	float SpecularScale;
+};
+
+struct FLightSmugglePacket
+{
+	// Number of non-directional lights we managed to retrieve [between (0, NUM_SMUGGLED_LIGHTS)]
+	uint NumLights;
+	// Have we retrieved a directional light?
+	bool bHasDirectionalLight;
+	// The directional light we were able to retrieve (or an empty struct if none)
+	FSmuggledLight DirectionalLight;
+	// Array of non-directional lights we retrieved [Valid for indices (0, NumLights)]
+	FSmuggledLight Lights[NUM_SMUGGLED_LIGHTS];
+	// Cached SSAO sample that we can choose how to apply
+	float SSAO;
+
+	// Sampled OutDiffuse from GetPrecomputedIndirectLightingAndSkyLight
+	float3 BakedDiffuseLighting;
+	// Sampled OutDirectIrradiance from GetPrecomputedIndirectLightingAndSkyLight
+	float BakedDiffuseIntensity;
+	// Sampled OutReflections from GetImageBasedReflectionLighting (NOTE: No way to pass in a roughness value at the moment, so this is being sampled as 'perfect reflections')
+	float3 Reflections;
+
+	// Stored just for use internally to get reflections since this would already have been retrieved earlier in a seperate scope so we avoid calling ComputeLightGridCellIndex twice
+	uint LightGridCellIndex;
+	
+	
+	// Utility, have to manually setup your own unlit viewmode check in your materials
+	half UnlitViewmodeMask;
+};
+
+// The instance of the above struct that we'll be accessing in our materials
+static FLightSmugglePacket LightSmugglePack;

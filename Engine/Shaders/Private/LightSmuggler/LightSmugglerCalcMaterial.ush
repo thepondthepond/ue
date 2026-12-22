@@ -1,0 +1,74 @@
+﻿#pragma once
+
+#include "/Engine/Private/Common.ush"
+
+/// @brief Wrapper for CalcPixelMaterialInputs that we'll be calling independent of CalcMaterialParameters
+void CalcPixelMaterialInputsForLightSmugglerPass(inout FMaterialPixelParameters MaterialParameters, inout FPixelMaterialInputs PixelMaterialInputs)
+{
+#if USE_ANALYTIC_DERIVATIVES
+	if(!TEXTURE_SAMPLE_DEBUG || View.GeneralPurposeTweak >= 1.0f)
+		CalcPixelMaterialInputsAnalyticDerivatives(Parameters, PixelMaterialInputs);
+	else
+#endif
+	{
+		CalcPixelMaterialInputs(MaterialParameters, PixelMaterialInputs);
+	}
+
+}
+
+/// @brief Equivalent to CalcMaterialParametersEx with the only difference being that we've stripped out the final part of the original function that would have made a call to CalcPixelMaterialInputs (i.e, running the material graph)
+void SetupLightSmugglerMaterialParameters(inout FMaterialPixelParameters Parameters, inout FPixelMaterialInputs PixelMaterialInputs, float4 SvPosition, float4 ScreenPosition, bool bIsFrontFace, float3 TranslatedWorldPosition, float3 TranslatedWorldPositionExcludingShaderOffsets)
+{
+	// Initialize subset of parameters that was not set in GetMaterialPixelParameters
+	Parameters.WorldPosition_CamRelative = TranslatedWorldPosition;
+	Parameters.WorldPosition_NoOffsets_CamRelative = TranslatedWorldPositionExcludingShaderOffsets;
+	Parameters.LWCData = MakeMaterialLWCData(Parameters);
+
+#if WSVECTOR_IS_TILEOFFSET
+	Parameters.AbsoluteWorldPosition = DFMultiplyLHSAndFastTwoSum(Parameters.LWCData.AbsoluteWorldPosition.Tile, UE_LWC_RENDER_TILE_SIZE, Parameters.LWCData.AbsoluteWorldPosition.Offset);
+#elif WSVECTOR_IS_DOUBLEFLOAT
+	Parameters.AbsoluteWorldPosition = Parameters.LWCData.AbsoluteWorldPosition;
+#endif
+	
+	Parameters.SvPosition = SvPosition;
+	Parameters.ScreenPosition = ScreenPosition;
+	Parameters.ViewBufferUV = ScreenPositionToBufferUV(ScreenPosition);
+
+	// CameraVector is a normalised vector representing the "from surface to camera" direction.
+	#if RAYHITGROUPSHADER
+	Parameters.CameraVector = -WorldRayDirection();
+#else
+	Parameters.CameraVector = select(IsOrthoProjection(ResolvedView), -ResolvedView.ViewForward, normalize(-Parameters.WorldPosition_CamRelative.xyz));
+#endif
+
+	Parameters.LightVector = 0;
+
+#if IS_NANITE_PASS
+	// Nanite does not support OPTIONAL_IsFrontFace, so Nanite sets the following to 1.0f or -1.0f in
+	// GetMaterialPixelParameters - here we pull it out into our own front facing bool.
+	const bool bNaniteIsFrontFace = Parameters.TwoSidedSign < 0.0f;
+#endif
+
+	Parameters.TwoSidedSign = 1.0f;
+
+#if MATERIAL_TWOSIDED && HAS_PRIMITIVE_UNIFORM_BUFFER
+	// #dxr: DirectX Raytracing's HitKind() intrinsic already accounts for negative scaling
+	#if !RAYHITGROUPSHADER
+	Parameters.TwoSidedSign *= ResolvedView.CullingSign * GetPrimitive_DeterminantSign(Parameters.PrimitiveId);
+#endif
+#endif
+
+#if (MATERIAL_TWOSIDED && !MATERIAL_TWOSIDED_SEPARATE_PASS) || RAYHITGROUPSHADER
+	// Either we have a two-sided material that needs a sign flip, or we have a ray tracing material
+	// that needs to consider rays arriving from either side
+	#if IS_NANITE_PASS
+	Parameters.TwoSidedSign *= GetFloatFacingSign(bNaniteIsFrontFace);
+#else
+	Parameters.TwoSidedSign *= GetFloatFacingSign(bIsFrontFace);
+#endif
+#endif
+
+#if MATERIAL_VIRTUALTEXTURE_FEEDBACK || LIGHTMAP_VT_ENABLED
+	InitializeVirtualTextureFeedback(Parameters.VirtualTextureFeedback, (uint2)SvPosition.xy, View.FrameNumber);
+#endif
+}
